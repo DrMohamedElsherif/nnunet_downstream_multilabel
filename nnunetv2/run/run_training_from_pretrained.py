@@ -26,7 +26,9 @@ def get_trainer_from_args(
         plans_identifier: str = "nnUNetPlans",
         device: torch.device = torch.device("cuda"),
         pretrained_from_scratch: bool = False,
-        overwrite_ckpt_path: str = None
+        overwrite_ckpt_path: str = None,
+        multilabel: bool = False,
+        peaks: bool = False,
 ):
     # load nnunet class and do sanity checks
     nnunet_trainer = recursive_find_python_class(
@@ -65,6 +67,16 @@ def get_trainer_from_args(
         plans["plans_name"] = plans["plans_name"] + "__from_scratch"
     if overwrite_ckpt_path is not None:
         plans["pretrain_info"]["checkpoint_path"] = overwrite_ckpt_path
+    if peaks:
+        if trainer_name == 'nnUNetTrainer':
+            trainer_name = 'nnUNetTrainerPeaks'
+            nnunet_trainer = recursive_find_python_class(join(nnunetv2.__path__[0], "training", "nnUNetTrainer"),
+                                                        trainer_name, 'nnunetv2.training.nnUNetTrainer')
+            if nnunet_trainer is None:
+                raise RuntimeError('Could not find nnUNetTrainerPeaks. Ensure peak_transforms.py and '
+                                   'nnUNetTrainerPeaks.py are in nnunetv2/training/nnUNetTrainer/.')
+    if multilabel:
+        dataset_json['multilabel'] = True
     nnunet_trainer = nnunet_trainer(
         plans=plans, configuration=configuration, fold=fold, dataset_json=dataset_json, use_pretrained_weights=not pretrained_from_scratch, device=device
     )
@@ -84,7 +96,9 @@ def train_pretrained(
     disable_checkpointing: bool = False,
     val_with_best: bool = False,
     device: torch.device = torch.device("cuda"),
-    overwrite_ckpt_path: str =None
+    overwrite_ckpt_path: str = None,
+    multilabel: bool = False,
+    peaks: bool = False,
 ):
     if isinstance(fold, str):
         if fold != "all":
@@ -141,7 +155,10 @@ def train_pretrained(
             plans_identifier,
             device=device,
             pretrained_from_scratch=from_scratch,  # <-- Creates new plan name if true. Allows easy comparison Pretrained vs Non-Pretrained
-            overwrite_ckpt_path=overwrite_ckpt_path)
+            overwrite_ckpt_path=overwrite_ckpt_path,
+            multilabel=multilabel,
+            peaks=peaks,
+        )
 
         nnunet_trainer.use_pretrained_weights = False if (continue_training or from_scratch) else True
 
@@ -245,6 +262,11 @@ def train_pretrained_entrypoint():
         required=False,
         help="Use this to overwrite the checkpoint",
     )
+    parser.add_argument('--multilabel', action='store_true', required=False,
+                        help='[OPTIONAL] Override dataset.json to enable multilabel segmentation mode.')
+    parser.add_argument('--peaks', action='store_true', required=False,
+                        help='[OPTIONAL] Peaks mode: auto-select nnUNetTrainerPeaks (if no -tr given). '
+                             'Independent of --multilabel.')
     args = parser.parse_args()
 
     assert args.device in [
@@ -280,7 +302,9 @@ def train_pretrained_entrypoint():
         args.disable_checkpointing,
         args.val_best,
         device=device,
-        overwrite_ckpt_path=args.overwrite_ckpt_path
+        overwrite_ckpt_path=args.overwrite_ckpt_path,
+        multilabel=args.multilabel,
+        peaks=args.peaks,
     )
 
 

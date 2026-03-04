@@ -66,7 +66,8 @@ class nnUNetPredictor(object):
 
     def initialize_from_trained_model_folder(self, model_training_output_dir: str,
                                              use_folds: Union[Tuple[Union[int, str]], None],
-                                             checkpoint_name: str = 'checkpoint_final.pth'):
+                                             checkpoint_name: str = 'checkpoint_final.pth',
+                                             override_multilabel: bool = False):
         """
         This is used when making predictions with a trained model
         """
@@ -74,6 +75,8 @@ class nnUNetPredictor(object):
             use_folds = nnUNetPredictor.auto_detect_available_folds(model_training_output_dir, checkpoint_name)
 
         dataset_json = load_json(join(model_training_output_dir, 'dataset.json'))
+        if override_multilabel:
+            dataset_json['multilabel'] = True
         plans = load_json(join(model_training_output_dir, 'plans.json'))
         plans_manager = PlansManager(plans)
 
@@ -101,14 +104,19 @@ class nnUNetPredictor(object):
         if trainer_class is None:
             raise RuntimeError(f'Unable to locate trainer class {trainer_name} in nnunetv2.training.nnUNetTrainer. '
                                f'Please place it there (in any .py file)!')
-        network = trainer_class.build_network_architecture(
-            configuration_manager.network_arch_class_name,
-            configuration_manager.network_arch_init_kwargs,
-            configuration_manager.network_arch_init_kwargs_req_import,
-            num_input_channels,
-            plans_manager.get_label_manager(dataset_json).num_segmentation_heads,
-            enable_deep_supervision=False
+        # PretrainedTrainer requires input_patch_size for Primus/ResEncL architectures
+        build_kwargs = dict(
+            architecture_class_name=configuration_manager.network_arch_class_name,
+            arch_init_kwargs=configuration_manager.network_arch_init_kwargs,
+            arch_init_kwargs_req_import=configuration_manager.network_arch_init_kwargs_req_import,
+            num_input_channels=num_input_channels,
+            num_output_channels=plans_manager.get_label_manager(dataset_json).num_segmentation_heads,
+            enable_deep_supervision=False,
         )
+        import inspect
+        if 'input_patch_size' in inspect.signature(trainer_class.build_network_architecture).parameters:
+            build_kwargs['input_patch_size'] = configuration_manager.patch_size
+        network = trainer_class.build_network_architecture(**build_kwargs)
 
         self.plans_manager = plans_manager
         self.configuration_manager = configuration_manager
@@ -814,6 +822,8 @@ def predict_entry_point_modelfolder():
     parser.add_argument('--disable_progress_bar', action='store_true', required=False, default=False,
                         help='Set this flag to disable progress bar. Recommended for HPC environments (non interactive '
                              'jobs)')
+    parser.add_argument('--multilabel', action='store_true', required=False,
+                        help='[OPTIONAL] Override model dataset.json to enable multilabel segmentation mode.')
 
     print(
         "\n#######################################################################\nPlease cite the following paper "
@@ -851,7 +861,8 @@ def predict_entry_point_modelfolder():
                                 verbose=args.verbose,
                                 allow_tqdm=not args.disable_progress_bar,
                                 verbose_preprocessing=args.verbose)
-    predictor.initialize_from_trained_model_folder(args.m, args.f, args.chk)
+    predictor.initialize_from_trained_model_folder(args.m, args.f, args.chk,
+                                                   override_multilabel=args.multilabel)
     predictor.predict_from_files(args.i, args.o, save_probabilities=args.save_probabilities,
                                  overwrite=not args.continue_prediction,
                                  num_processes_preprocessing=args.npp,
@@ -923,6 +934,8 @@ def predict_entry_point():
     parser.add_argument('--disable_progress_bar', action='store_true', required=False, default=False,
                         help='Set this flag to disable progress bar. Recommended for HPC environments (non interactive '
                              'jobs)')
+    parser.add_argument('--multilabel', action='store_true', required=False,
+                        help='[OPTIONAL] Override model dataset.json to enable multilabel segmentation mode.')
 
     print(
         "\n#######################################################################\nPlease cite the following paper "
@@ -968,7 +981,8 @@ def predict_entry_point():
     predictor.initialize_from_trained_model_folder(
         model_folder,
         args.f,
-        checkpoint_name=args.chk
+        checkpoint_name=args.chk,
+        override_multilabel=args.multilabel,
     )
     predictor.predict_from_files(args.i, args.o, save_probabilities=args.save_probabilities,
                                  overwrite=not args.continue_prediction,

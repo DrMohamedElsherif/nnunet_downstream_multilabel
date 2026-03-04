@@ -1,5 +1,29 @@
+from batchgenerators.utilities.file_and_folder_operations import join, load_json, save_json
 from nnunetv2.configuration import default_num_processes
 from nnunetv2.experiment_planning.plan_and_preprocess_api import extract_fingerprints, plan_experiments, preprocess
+from nnunetv2.paths import nnUNet_raw
+from nnunetv2.utilities.dataset_name_id_conversion import maybe_convert_to_dataset_name
+
+
+def _apply_peaks_flags(dataset_ids):
+    """Set all channel names to 'nonorm' in raw dataset.json (peaks preprocessing flag)."""
+    for d in dataset_ids:
+        dname = maybe_convert_to_dataset_name(d)
+        dj_path = join(nnUNet_raw, dname, 'dataset.json')
+        dj = load_json(dj_path)
+        changed = False
+        ch = dj.get('channel_names', dj.get('modality', {}))
+        for k in ch:
+            if ch[k].casefold() != 'nonorm':
+                ch[k] = 'nonorm'
+                changed = True
+        if 'channel_names' in dj:
+            dj['channel_names'] = ch
+        else:
+            dj['modality'] = ch
+        if changed:
+            save_json(dj, dj_path)
+            print('[peaks] Updated %s: channel_names -> nonorm' % dj_path)
 
 
 def extract_fingerprint_entry():
@@ -94,7 +118,23 @@ def preprocess_entry():
     parser.add_argument('--verbose', required=False, action='store_true',
                         help='Set this to print a lot of stuff. Useful for debugging. Will disable progress bar! '
                              'Recommended for cluster environments')
+    parser.add_argument('--multilabel', action='store_true', required=False,
+                        help='[OPTIONAL] Set "multilabel": true in dataset.json to enable multilabel segmentation mode.')
+    parser.add_argument('--peaks', action='store_true', required=False,
+                        help='[OPTIONAL] Peaks mode: set all channel names to "nonorm" in dataset.json '
+                             '(enables NoNormalization and linear resampling). Independent of --multilabel.')
     args, unrecognized_args = parser.parse_known_args()
+    if args.peaks:
+        _apply_peaks_flags(args.d)
+    if args.multilabel:
+        for d in args.d:
+            dname = maybe_convert_to_dataset_name(d)
+            dj_path = join(nnUNet_raw, dname, 'dataset.json')
+            dj = load_json(dj_path)
+            if not dj.get('multilabel', False):
+                dj['multilabel'] = True
+                save_json(dj, dj_path)
+                print(f'[multilabel] Set "multilabel": true in {dj_path}')
     if args.np is None:
         default_np = {"2d": 8, "3d_fullres": 4, "3d_lowres": 8}
         np = [default_np[c] if c in default_np.keys() else 4 for c in args.c]
@@ -173,7 +213,24 @@ def plan_and_preprocess_entry():
     parser.add_argument('--verbose', required=False, action='store_true',
                         help='Set this to print a lot of stuff. Useful for debugging. Will disable progress bar! '
                              'Recommended for cluster environments')
+    parser.add_argument('--multilabel', action='store_true', required=False,
+                        help='[OPTIONAL] Set "multilabel": true in dataset.json to enable multilabel segmentation mode.')
+    parser.add_argument('--peaks', action='store_true', required=False,
+                        help='[OPTIONAL] Peaks mode: set all channel names to "nonorm" in dataset.json '
+                             '(enables NoNormalization and linear resampling). Independent of --multilabel.')
     args = parser.parse_args()
+
+    if args.peaks:
+        _apply_peaks_flags(args.d)
+    if args.multilabel:
+        for d in args.d:
+            dname = maybe_convert_to_dataset_name(d)
+            dj_path = join(nnUNet_raw, dname, 'dataset.json')
+            dj = load_json(dj_path)
+            if not dj.get('multilabel', False):
+                dj['multilabel'] = True
+                save_json(dj, dj_path)
+                print(f'[multilabel] Set "multilabel": true in {dj_path}')
 
     # fingerprint extraction
     print("Fingerprint extraction...")

@@ -112,18 +112,55 @@ class SimpleITKIO(BaseReaderWriter):
         return np.vstack(images, dtype=np.float32, casting='unsafe'), dict
 
     def read_seg(self, seg_fname: str) -> Tuple[np.ndarray, dict]:
-        return self.read_images((seg_fname, ))
+        itk_image = sitk.ReadImage(seg_fname)
+        npy = sitk.GetArrayFromImage(itk_image)
+        spacing = list(np.abs(list(itk_image.GetSpacing())[::-1]))
+        props = {
+            'sitk_stuff': {
+                'spacing': itk_image.GetSpacing(),
+                'origin': itk_image.GetOrigin(),
+                'direction': itk_image.GetDirection(),
+            },
+            'spacing': spacing
+        }
+        if npy.ndim == 3:
+            # standard single-label: (z, y, x) -> (1, z, y, x)
+            seg = npy[None].astype(np.int16)
+        elif npy.ndim == 4:
+            # multilabel 4D NIfTI: sitk returns (C, z, y, x); each channel is a binary tract mask
+            seg = npy.astype(np.int16)
+            props['spacing'] = spacing[1:]  # drop the channel pseudo-dimension
+        else:
+            raise RuntimeError(f'Unexpected seg dimensionality {npy.ndim} in {seg_fname}')
+        return seg, props
 
     def write_seg(self, seg: np.ndarray, output_fname: str, properties: dict) -> None:
-        assert seg.ndim == 3, 'segmentation must be 3d. If you are exporting a 2d segmentation, please provide it as shape 1,x,y'
-        output_dimension = len(properties['sitk_stuff']['spacing'])
-        assert 1 < output_dimension < 4
-        if output_dimension == 2:
-            seg = seg[0]
-
-        itk_image = sitk.GetImageFromArray(seg.astype(np.uint8 if np.max(seg) < 255 else np.uint16, copy=False))
-        itk_image.SetSpacing(properties['sitk_stuff']['spacing'])
-        itk_image.SetOrigin(properties['sitk_stuff']['origin'])
-        itk_image.SetDirection(properties['sitk_stuff']['direction'])
-
-        sitk.WriteImage(itk_image, output_fname, True)
+        if seg.ndim == 4:
+            # multilabel: (C, z, y, x) -> write as 4D NIfTI via nibabel
+            import nibabel as nib
+            # (C, z, y, x) -> (x, y, z, C) for NIfTI convention
+            seg_out = seg.transpose((3, 2, 1, 0)).astype(np.uint8, copy=False)
+            raw_spacing = properties['sitk_stuff']['spacing']
+            spacing = raw_spacing[:3]
+            origin = properties['sitk_stuff']['origin'][:3]
+            raw_direction = properties['sitk_stuff']['direction']
+            n = int(round(len(raw_direction) ** 0.5))
+            d = np.array(raw_direction).reshape(n, n)[:3, :3]
+            affine = np.eye(4)
+            affine[:3, :3] = d * np.array(spacing)
+            affine[:3, 3] = origin
+            # ITK uses LPS; NIfTI expects RAS — negate x and y rows
+            affine[0] *= -1
+            affine[1] *= -1
+            nib.save(nib.Nifti1Image(seg_out, affine=affine), output_fname)
+        else:
+            assert seg.ndim == 3, 'segmentation must be 3d. If you are exporting a 2d segmentation, please provide it as shape 1,x,y'
+            output_dimension = len(properties['sitk_stuff']['spacing'])
+            assert 1 < output_dimension < 4
+            if output_dimension == 2:
+                seg = seg[0]
+            itk_image = sitk.GetImageFromArray(seg.astype(np.uint8 if np.max(seg) < 255 else np.uint16, copy=False))
+            itk_image.SetSpacing(properties['sitk_stuff']['spacing'])
+            itk_image.SetOrigin(properties['sitk_stuff']['origin'])
+            itk_image.SetDirection(properties['sitk_stuff']['direction'])
+            sitk.WriteImage(itk_image, output_fname, True)
