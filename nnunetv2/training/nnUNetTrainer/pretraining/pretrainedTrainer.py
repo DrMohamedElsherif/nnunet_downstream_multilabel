@@ -52,7 +52,7 @@ class PretrainedTrainer(nnUNetTrainer):
             )
             for cit in sorted(cits, key=lambda x: x["type"]):
                 all_strings.append(f"{cit['type']} used '{cit['name']}'. Associated paper(s):")
-                for c in cit["apa_citations"]:
+                for c in cit.get("apa_citations", []):
                     all_strings.append(c)
                 all_strings[-1] += "\n"
             all_strings.append("#######################################################################\n")
