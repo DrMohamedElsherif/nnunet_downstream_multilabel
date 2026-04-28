@@ -29,6 +29,10 @@ def convert_predicted_logits_to_segmentation_with_correct_shape(predicted_logits
         len(configuration_manager.spacing) == \
         len(properties_dict['shape_after_cropping_and_before_resampling']) else \
         [spacing_transposed[0], *configuration_manager.spacing]
+    # When adaptation_mode=="no_resample", spacing entries are None; replace with original
+    # spacing so that resampling is a no-op for those axes (mirrors DefaultPreprocessor logic)
+    current_spacing = [orig if cs is None else cs
+                       for cs, orig in zip(current_spacing, spacing_transposed)]
     predicted_logits = configuration_manager.resampling_fn_probabilities(predicted_logits,
                                             properties_dict['shape_after_cropping_and_before_resampling'],
                                             current_spacing,
@@ -44,8 +48,13 @@ def convert_predicted_logits_to_segmentation_with_correct_shape(predicted_logits
     del predicted_logits
 
     # put segmentation in bbox (revert cropping)
-    segmentation_reverted_cropping = np.zeros(properties_dict['shape_before_cropping'],
-                                              dtype=np.uint8 if len(label_manager.foreground_labels) < 255 else np.uint16)
+    seg_dtype = np.uint8 if len(label_manager.foreground_labels) < 255 else np.uint16
+    if segmentation.ndim > len(properties_dict['shape_before_cropping']):
+        # multilabel: segmentation is (C, spatial...), shape_before_cropping is spatial-only
+        segmentation_reverted_cropping = np.zeros(
+            (segmentation.shape[0], *properties_dict['shape_before_cropping']), dtype=seg_dtype)
+    else:
+        segmentation_reverted_cropping = np.zeros(properties_dict['shape_before_cropping'], dtype=seg_dtype)
     segmentation_reverted_cropping = insert_crop_into_image(segmentation_reverted_cropping, segmentation, properties_dict['bbox_used_for_cropping'])
     del segmentation
 
@@ -54,7 +63,12 @@ def convert_predicted_logits_to_segmentation_with_correct_shape(predicted_logits
         segmentation_reverted_cropping = segmentation_reverted_cropping.cpu().numpy()
 
     # revert transpose
-    segmentation_reverted_cropping = segmentation_reverted_cropping.transpose(plans_manager.transpose_backward)
+    if segmentation_reverted_cropping.ndim == len(plans_manager.transpose_backward) + 1:
+        # multilabel: keep channel dim first, apply spatial transpose to remaining dims
+        segmentation_reverted_cropping = segmentation_reverted_cropping.transpose(
+            [0] + [i + 1 for i in plans_manager.transpose_backward])
+    else:
+        segmentation_reverted_cropping = segmentation_reverted_cropping.transpose(plans_manager.transpose_backward)
     if return_probabilities:
         # revert cropping
         predicted_probabilities = label_manager.revert_cropping_on_probabilities(predicted_probabilities,
