@@ -64,12 +64,17 @@ def new_spacing_from_mode(
         )
 
 
-def get_new_normalization_format(original_config: ConfigurationManager) -> list[str]:
-    """Sets the normalization scheme for all channels to ZScoreNormalization.
-    Temporary Solution until there is a better way to do this.
+def get_new_normalization_format(original_config: ConfigurationManager, peaks: bool = False) -> list[str]:
+    """Sets the normalization scheme for all channels.
 
-    :param original_config: The original configuration manager."""
+    For peaks data (directional unit vectors), no normalization is applied.
+    For all other data, ZScoreNormalization is used.
+
+    :param original_config: The original configuration manager.
+    :param peaks: If True, use NoNormalization (peaks are directional vectors, not intensities)."""
     norm_scheme = original_config.normalization_schemes
+    if peaks:
+        return ["NoNormalization" for _ in norm_scheme]
     # ToDo: Allow override for CT-Score normalization (e.g. override spacing mode & use default nnU-Net norm)
     return ["ZScoreNormalization" for _ in norm_scheme]
 
@@ -82,6 +87,7 @@ def preprocess_like_nnssl(
     override_spacing: list[float] | None,
     num_processes: int,
     verbose: bool,
+    peaks: bool = False,
 ):
     """
     Preprocess a dataset relative to pre-training from nnssl.
@@ -90,6 +96,14 @@ def preprocess_like_nnssl(
     :param override_spacing: Override spacing for the fixed adaptation mode
     :param num_processes: Number of processes to use
     """
+    if peaks:
+        if adaptation_mode != "no_resample":
+            print(
+                f"[peaks] Overriding adaptation_mode from '{adaptation_mode}' to 'no_resample' "
+                "(peaks are directional vectors and must not be resampled)."
+            )
+        adaptation_mode = "no_resample"
+
     dataset_name = convert_id_to_dataset_name(dataset_id)
     print(f"Preprocessing dataset {dataset_name}")
     # Check if nnUNetPLans exists or ResEncL/M/S or whatever
@@ -144,11 +158,14 @@ def preprocess_like_nnssl(
     adapted_config = adapted_plans.get_configuration("3d_fullres")
     adapted_config.configuration["spacing"] = new_spacing
     # Set normalization schemes
-    new_normalization_schemes = get_new_normalization_format(adapted_config)
+    new_normalization_schemes = get_new_normalization_format(adapted_config, peaks=peaks)
     adapted_config.configuration["normalization_schemes"] = new_normalization_schemes
     # Set Data Identifier
     spacing_format = "Spacing__{}_{}_{}".format(*[f"{x:.2f}" if x is not None else "None" for x in new_spacing])
-    norm_scheme_identifier = f"Norm__" + "_".join(["Z" for _ in new_normalization_schemes])
+    if peaks:
+        norm_scheme_identifier = "Norm__NoNorm"
+    else:
+        norm_scheme_identifier = f"Norm__" + "_".join(["Z" for _ in new_normalization_schemes])
     data_identifier = spacing_format + "___" + norm_scheme_identifier
     adapted_config.configuration["data_identifier"] = data_identifier  # Set the data identifier clearly.
     # Needs to be overriden to be found lower down to call the correct preprocessor.
@@ -279,6 +296,13 @@ def preprocess_like_nnssl_entrypoint():
         help="Set this to print a lot of stuff. Useful for debugging. Will disable progress bar! "
         "Recommended for cluster environments",
     )
+    parser.add_argument(
+        "--peaks",
+        required=False,
+        action="store_true",
+        help="[OPTIONAL] Set this flag when the pretrained checkpoint was trained on peaks (diffusion fiber "
+        "orientation) data. Forces no_resample adaptation mode and NoNormalization for all channels.",
+    )
     args = parser.parse_args()
 
     dataset_ids: int = args.d
@@ -288,6 +312,7 @@ def preprocess_like_nnssl_entrypoint():
     override_spacing: tuple[float, float, float] | None = args.override_spacing
     num_processes: int = args.np
     verbose: bool = args.verbose
+    peaks: bool = args.peaks
 
     pretrained_checkpoint_path: str = maybe_download_pretrained_weights(pretrained_checkpoint_path)
 
@@ -299,6 +324,7 @@ def preprocess_like_nnssl_entrypoint():
         override_spacing=override_spacing,
         num_processes=num_processes,
         verbose=verbose,
+        peaks=peaks,
     )
 
 

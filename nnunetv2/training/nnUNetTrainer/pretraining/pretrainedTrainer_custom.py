@@ -1,8 +1,12 @@
+from typing import Union, List, Tuple
+
+import numpy as np
 from torch import nn
 from torch.nn.parallel import DistributedDataParallel as DDP
 from torch._dynamo import OptimizedModule
 
 from nnunetv2.training.nnUNetTrainer.pretraining.pretrainedTrainer import PretrainedTrainer
+from nnunetv2.training.nnUNetTrainer.nnUNetTrainerPeaks import nnUNetTrainerPeaks
 from nnunetv2.training.lr_scheduler.warmup import (
     Lin_incr_LRScheduler,
     Lin_incr_offset_LRScheduler,
@@ -160,3 +164,80 @@ class PretrainedTrainer_DecoderFirst(PretrainedTrainer):
         if self.current_epoch >= self.decoder_warmup_epochs:
             dec_lr = self.optimizer.param_groups[1]['lr']
             self.optimizer.param_groups[0]['lr'] = dec_lr * self.encoder_lr_scale
+
+
+class PretrainedTrainer_DecoderFirst_Peaks(PretrainedTrainer_DecoderFirst):
+    """
+    DecoderFirst variant tuned for 9-channel peaks fine-tuning.
+
+    Differences from the default DecoderFirst:
+      - decoder_warmup_epochs = 100  (2× longer linear-probing phase)
+        Peaks has 9 correlated directional channels; the randomly initialised
+        decoder needs more time to find a good starting point before the encoder
+        is unfrozen.
+      - encoder_lr_scale = 0.05  (half as aggressive as default 0.1)
+        The Peaks SSL pretraining converges to higher loss than DWI, meaning
+        the encoder features are less polished. A smaller scale prevents the
+        noisy gradient signal from the decoder corrupting them too quickly.
+      - warmup_duration_whole_net = 100  (matches the longer phase-1 duration)
+    """
+    decoder_warmup_epochs: int = 100
+    encoder_lr_scale: float = 0.05
+
+    def __init__(self, plans, configuration, fold, dataset_json, use_pretrained_weights=True, device=torch.device("cuda")):
+        super().__init__(plans, configuration, fold, dataset_json, use_pretrained_weights, device)
+        self.warmup_duration_whole_net = 100
+
+
+class PretrainedTrainerPeaks(PretrainedTrainer):
+    """
+    PretrainedTrainer with peaks-aware data augmentation.
+
+    Identical to PretrainedTrainer in every way except the augmentation pipeline:
+      - Rotation uses PeakSpatialTransform, which applies the rotation matrix R to
+        both the voxel sampling grid AND the (x,y,z) vector component channels so
+        peak directions stay geometrically consistent with the rotated image.
+      - Mirroring uses PeakMirrorTransform, which negates the appropriate vector
+        component channels whenever a spatial axis is flipped.
+      - All intensity augmentations (noise, blur, brightness, contrast, simulated
+        low-resolution, gamma) are removed — they are meaningless for vector fields.
+
+    Use this trainer whenever the input data are 9-channel fiber orientation peaks
+    (channel layout: [p0_x, p0_y, p0_z, p1_x, p1_y, p1_z, p2_x, p2_y, p2_z]).
+
+    Usage:
+        nnUNetv2_train_pretrained <dataset> 3d_fullres 0 -tr PretrainedTrainerPeaks -p <ptPlans>
+        # or equivalently with the --peaks flag when -tr is PretrainedTrainer:
+        nnUNetv2_train_pretrained <dataset> 3d_fullres 0 -tr PretrainedTrainer -p <ptPlans> --peaks
+    """
+
+    NUM_PEAKS = nnUNetTrainerPeaks.NUM_PEAKS
+    NUM_COMPONENTS = nnUNetTrainerPeaks.NUM_COMPONENTS
+
+    def configure_rotation_dummyDA_mirroring_and_inital_patch_size(self):
+        rotation_for_DA, do_dummy_2d_data_aug, initial_patch_size, mirror_axes = \
+            super().configure_rotation_dummyDA_mirroring_and_inital_patch_size()
+        self.print_to_log_file(
+            'PretrainedTrainerPeaks: rotation ENABLED via PeakSpatialTransform '
+            '(peak vectors rotated consistently with the image grid)'
+        )
+        return rotation_for_DA, do_dummy_2d_data_aug, initial_patch_size, mirror_axes
+
+    @staticmethod
+    def get_training_transforms(
+            patch_size: Union[np.ndarray, Tuple[int]],
+            rotation_for_DA,
+            deep_supervision_scales: Union[List, Tuple, None],
+            mirror_axes: Tuple[int, ...],
+            do_dummy_2d_data_aug: bool,
+            use_mask_for_norm: List[bool] = None,
+            is_cascaded: bool = False,
+            foreground_labels: Union[Tuple[int, ...], List[int]] = None,
+            regions: List[Union[List[int], Tuple[int, ...], int]] = None,
+            ignore_label: int = None,
+    ):
+        return nnUNetTrainerPeaks.get_training_transforms(
+            patch_size, rotation_for_DA, deep_supervision_scales,
+            mirror_axes, do_dummy_2d_data_aug, use_mask_for_norm,
+            is_cascaded, foreground_labels, regions, ignore_label,
+        )

@@ -51,7 +51,7 @@ from nnunetv2.inference.predict_from_raw_data import nnUNetPredictor
 from nnunetv2.inference.sliding_window_prediction import compute_gaussian
 from nnunetv2.paths import nnUNet_preprocessed, nnUNet_results
 from nnunetv2.training.data_augmentation.compute_initial_patch_size import get_patch_size
-from nnunetv2.training.dataloading.nnunet_dataset import infer_dataset_class
+from nnunetv2.training.dataloading.nnunet_dataset import infer_dataset_class, nnUNetDatasetBlosc2
 from nnunetv2.training.dataloading.data_loader import nnUNetDataLoader
 from nnunetv2.training.logging.nnunet_logger import nnUNetLogger
 from nnunetv2.training.loss.compound_losses import DC_and_CE_loss, DC_and_BCE_loss
@@ -179,6 +179,8 @@ class nnUNetTrainer(object):
         self.optimizer = self.lr_scheduler = None  # -> self.initialize
         self.grad_scaler = GradScaler("cuda") if self.device.type == 'cuda' else None
         self.loss = None  # -> self.initialize
+        self.tr_transforms = None  # -> self.get_dataloaders()
+        self.val_transforms = None  # -> self.get_dataloaders()
 
         ### Simple logging. Don't take that away from me!
         # initialize log file. This is just our log for the print statements etc. Not to be confused with lightning
@@ -631,10 +633,13 @@ class nnUNetTrainer(object):
 
         # load the datasets for training and validation. Note that we always draw random samples so we really don't
         # care about distributing training cases across GPUs.
+        extra = {'cache_in_ram': True} if self.dataset_class is nnUNetDatasetBlosc2 else {}
         dataset_tr = self.dataset_class(self.preprocessed_dataset_folder, tr_keys,
-                                        folder_with_segs_from_previous_stage=self.folder_with_segs_from_previous_stage)
+                                        folder_with_segs_from_previous_stage=self.folder_with_segs_from_previous_stage,
+                                        **extra)
         dataset_val = self.dataset_class(self.preprocessed_dataset_folder, val_keys,
-                                         folder_with_segs_from_previous_stage=self.folder_with_segs_from_previous_stage)
+                                         folder_with_segs_from_previous_stage=self.folder_with_segs_from_previous_stage,
+                                         **extra)
         return dataset_tr, dataset_val
 
     def get_dataloaders(self):
@@ -657,23 +662,33 @@ class nnUNetTrainer(object):
         ) = self.configure_rotation_dummyDA_mirroring_and_inital_patch_size()
 
         # training pipeline
+        if self.label_manager.has_regions:
+            _regions = self.label_manager.foreground_regions
+        else:
+            # For multilabel, the preprocessed seg is already (C, D, H, W) binary (values -1/0/1).
+            # RemoveLabelTansform converts -1->0 and the seg is passed directly to the loss.
+            # ConvertSegmentationToRegionsTransform must NOT be used here: it takes seg[0]
+            # (one binary channel) and checks seg[0]==label_value, which is always False for
+            # label_values >= 2, producing all-zero targets for all but the first tract.
+            _regions = None
         tr_transforms = self.get_training_transforms(
             patch_size, rotation_for_DA, deep_supervision_scales, mirror_axes, do_dummy_2d_data_aug,
             use_mask_for_norm=self.configuration_manager.use_mask_for_norm,
             is_cascaded=self.is_cascaded, foreground_labels=self.label_manager.foreground_labels,
-            regions=self.label_manager.foreground_regions if self.label_manager.has_regions else None,
+            regions=_regions,
             ignore_label=self.label_manager.ignore_label)
 
         # validation pipeline
         val_transforms = self.get_validation_transforms(deep_supervision_scales,
                                                         is_cascaded=self.is_cascaded,
                                                         foreground_labels=self.label_manager.foreground_labels,
-                                                        regions=self.label_manager.foreground_regions if
-                                                        self.label_manager.has_regions else None,
+                                                        regions=_regions,
                                                         ignore_label=self.label_manager.ignore_label)
 
         dataset_tr, dataset_val = self.get_tr_and_val_datasets()
 
+        # Transforms run inside the dataloader workers in parallel with GPU forward/backward.
+        # data_all is pre-allocated at final_patch_size; transforms crop initial->final.
         dl_tr = nnUNetDataLoader(dataset_tr, self.batch_size,
                                  initial_patch_size,
                                  self.configuration_manager.patch_size,
@@ -696,12 +711,13 @@ class nnUNetTrainer(object):
         else:
             mt_gen_train = NonDetMultiThreadedAugmenter(data_loader=dl_tr, transform=None,
                                                         num_processes=allowed_num_processes,
-                                                        num_cached=max(6, allowed_num_processes // 2), seeds=None,
-                                                        pin_memory=self.device.type == 'cuda', wait_time=0.002)
+                                                        num_cached=4, seeds=None,
+                                                        pin_memory=False, wait_time=0.002)
             mt_gen_val = NonDetMultiThreadedAugmenter(data_loader=dl_val,
-                                                      transform=None, num_processes=max(1, allowed_num_processes // 2),
-                                                      num_cached=max(3, allowed_num_processes // 4), seeds=None,
-                                                      pin_memory=self.device.type == 'cuda',
+                                                      transform=None,
+                                                      num_processes=max(1, allowed_num_processes // 2),
+                                                      num_cached=2, seeds=None,
+                                                      pin_memory=False,
                                                       wait_time=0.002)
         # # let's get this party started
         _ = next(mt_gen_train)
@@ -734,7 +750,7 @@ class nnUNetTrainer(object):
                 patch_size_spatial, patch_center_dist_from_border=0, random_crop=False, p_elastic_deform=0,
                 p_rotation=0.2,
                 rotation=rotation_for_DA, p_scaling=0.2, scaling=(0.7, 1.4), p_synchronize_scaling_across_axes=1,
-                bg_style_seg_sampling=False  # , mode_seg='nearest'
+                bg_style_seg_sampling=False  , mode_seg='nearest'
             )
         )
 
@@ -922,6 +938,9 @@ class nnUNetTrainer(object):
         self.set_deep_supervision_enabled(self.enable_deep_supervision)
 
         self.print_plans()
+        self.print_to_log_file(
+            f"DA processes: {get_allowed_n_proc_DA()} (available CPUs: {os.cpu_count()})"
+        )
         empty_cache(self.device)
 
         # maybe unpack

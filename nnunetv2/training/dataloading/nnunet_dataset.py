@@ -132,14 +132,20 @@ class nnUNetDatasetNumpy(nnUNetBaseDataset):
 
 
 class nnUNetDatasetBlosc2(nnUNetBaseDataset):
-    def __init__(self, folder: str, identifiers: List[str] = None, folder_with_segs_from_previous_stage: str = None):
+    def __init__(self, folder: str, identifiers: List[str] = None, folder_with_segs_from_previous_stage: str = None,
+                 cache_in_ram: bool = False):
         super().__init__(folder, identifiers, folder_with_segs_from_previous_stage)
         blosc2.set_nthreads(1)
+        self.cache_in_ram = cache_in_ram
+        self._ram_cache: dict = {}
 
     def __getitem__(self, identifier):
         return self.load_case(identifier)
 
     def load_case(self, identifier):
+        if self.cache_in_ram and identifier in self._ram_cache:
+            return self._ram_cache[identifier]
+
         dparams = {
             'nthreads': 1
         }
@@ -147,19 +153,24 @@ class nnUNetDatasetBlosc2(nnUNetBaseDataset):
 
         # mmap does not work with Windows -> https://github.com/MIC-DKFZ/nnUNet/issues/2723
         mmap_kwargs = {} if os.name == "nt" else {'mmap_mode': 'r'}
-        data = blosc2.open(urlpath=data_b2nd_file, mode='r', dparams=dparams, **mmap_kwargs)
+        data = blosc2.open(urlpath=data_b2nd_file, mode='r', dparams=dparams, **mmap_kwargs)[:]
 
         seg_b2nd_file = join(self.source_folder, identifier + '_seg.b2nd')
-        seg = blosc2.open(urlpath=seg_b2nd_file, mode='r', dparams=dparams, **mmap_kwargs)
+        seg = blosc2.open(urlpath=seg_b2nd_file, mode='r', dparams=dparams, **mmap_kwargs)[:]
 
         if self.folder_with_segs_from_previous_stage is not None:
             prev_seg_b2nd_file = join(self.folder_with_segs_from_previous_stage, identifier + '.b2nd')
-            seg_prev = blosc2.open(urlpath=prev_seg_b2nd_file, mode='r', dparams=dparams, **mmap_kwargs)
+            seg_prev = blosc2.open(urlpath=prev_seg_b2nd_file, mode='r', dparams=dparams, **mmap_kwargs)[:]
         else:
             seg_prev = None
 
         properties = load_pickle(join(self.source_folder, identifier + ".pkl"))
-        return data, seg, seg_prev, properties
+        result = data, seg, seg_prev, properties
+
+        if self.cache_in_ram:
+            self._ram_cache[identifier] = result
+
+        return result
 
     @staticmethod
     def case_exists(output_filename_truncated: str) -> tuple[bool, bool, bool]:

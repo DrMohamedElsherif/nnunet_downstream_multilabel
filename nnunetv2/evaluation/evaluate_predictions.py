@@ -66,6 +66,21 @@ def labels_to_list_of_regions(labels: List[int]):
 
 
 def region_or_label_to_mask(segmentation: np.ndarray, region_or_label: Union[int, Tuple[int, ...]]) -> np.ndarray:
+    if segmentation.ndim == 4:
+        if np.isscalar(region_or_label):
+            label = int(region_or_label)
+            if label == 0:
+                return ~np.any(segmentation.astype(bool), axis=0)
+            return segmentation[label - 1].astype(bool)
+        else:
+            mask = np.zeros(segmentation.shape[1:], dtype=bool)
+            for r in region_or_label:
+                r = int(r)
+                if r == 0:
+                    mask |= ~np.any(segmentation.astype(bool), axis=0)
+                else:
+                    mask |= segmentation[r - 1].astype(bool)
+            return mask
     if np.isscalar(region_or_label):
         return segmentation == region_or_label
     else:
@@ -120,7 +135,13 @@ def compute_metrics(reference_file: str, prediction_file: str, image_reader_writ
         if tp + fp + fn == 0:
             results['metrics'][r]['NSD'] = np.nan
         else:
-            results['metrics'][r]['NSD'] = NSD(mask_ref[0], mask_pred[0], seg_ref_dict['spacing'], distance_threshold, ignore_mask)
+            if mask_ref.ndim == 4:
+                nsd_ref = mask_ref[0]
+                nsd_pred = mask_pred[0]
+            else:
+                nsd_ref = mask_ref
+                nsd_pred = mask_pred
+            results['metrics'][r]['NSD'] = NSD(nsd_ref, nsd_pred, seg_ref_dict['spacing'], distance_threshold, ignore_mask)
     return results
 
 

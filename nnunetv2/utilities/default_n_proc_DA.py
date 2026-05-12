@@ -38,7 +38,8 @@ def get_allowed_n_proc_DA():
         elif hostname.startswith('hdf19-gpu') or hostname.startswith('e071-gpu'):
             use_this = 12
         else:
-            use_this = 12  # default value
+            use_this = min(os.cpu_count() // 2, 16)  # default: half of CPUs, capped at 16
 
     use_this = min(use_this, os.cpu_count())
+    print(f"[DA processes] hostname: {subprocess.getoutput('hostname')} | cpu_count: {os.cpu_count()} | n_proc_DA: {use_this}")
     return use_this

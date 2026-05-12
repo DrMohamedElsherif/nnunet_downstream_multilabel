@@ -67,14 +67,18 @@ def get_trainer_from_args(
         plans["plans_name"] = plans["plans_name"] + "__from_scratch"
     if overwrite_ckpt_path is not None:
         plans["pretrain_info"]["checkpoint_path"] = overwrite_ckpt_path
-    if peaks:
-        if trainer_name == 'nnUNetTrainer':
-            trainer_name = 'nnUNetTrainerPeaks'
-            nnunet_trainer = recursive_find_python_class(join(nnunetv2.__path__[0], "training", "nnUNetTrainer"),
-                                                        trainer_name, 'nnunetv2.training.nnUNetTrainer')
-            if nnunet_trainer is None:
-                raise RuntimeError('Could not find nnUNetTrainerPeaks. Ensure peak_transforms.py and '
-                                   'nnUNetTrainerPeaks.py are in nnunetv2/training/nnUNetTrainer/.')
+    _peaks_trainer_map = {
+        'nnUNetTrainer': 'nnUNetTrainerPeaks',
+        'PretrainedTrainer': 'PretrainedTrainerPeaks',
+    }
+    if peaks and trainer_name in _peaks_trainer_map:
+        trainer_name = _peaks_trainer_map[trainer_name]
+        nnunet_trainer = recursive_find_python_class(join(nnunetv2.__path__[0], "training", "nnUNetTrainer"),
+                                                    trainer_name, 'nnunetv2.training.nnUNetTrainer')
+        if nnunet_trainer is None:
+            raise RuntimeError(f'Could not find {trainer_name}. Ensure peak_transforms.py, '
+                               f'nnUNetTrainerPeaks.py, and pretrainedTrainer_custom.py are in '
+                               f'nnunetv2/training/nnUNetTrainer/.')
     if multilabel:
         dataset_json['multilabel'] = True
     nnunet_trainer = nnunet_trainer(
